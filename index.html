@@ -267,27 +267,63 @@ function balW(wIn,pw){
 }
 
 // ---- Roll packing helpers (actual piece lengths, first-fit decreasing) ----
+function sLp(hFt,vrIn){return {len:sL(hFt,vrIn),tail:hFt+0.5};} // tail = real length needed when not first on a roll
 function packRolls(pieces,rf){
   var bins=[];
-  pieces.slice().sort(function(a,b){return b-a;}).forEach(function(len){
+  pieces.map(function(p){return typeof p==='number'?{len:p,tail:p}:p;}).sort(function(a,b){return b.len-a.len;}).forEach(function(p){
+    var len=p.len;
     while(len>rf+1e-9){bins.push(0);len-=rf;} // longer than a roll: spliced, uses whole rolls
     if(len<=1e-9)return;
-    for(var i=0;i<bins.length;i++){if(bins[i]>=len-1e-9){bins[i]-=len;return;}}
+    var tail=Math.min(p.tail,len);
+    // first piece on a roll is repeat-rounded; a later piece starts at a repeat boundary and only needs its real length
+    for(var i=0;i<bins.length;i++){if(bins[i]>=tail-1e-9){bins[i]-=len;return;}}
     bins.push(rf-len);
   });
   return bins.length;
 }
-function wallPieces(wFt,stripHFt,openings,pw,vr){
+// Half-drop (drop match): strips alternate A/B, B starts half a repeat lower. On a roll, each strip starts at the next half-repeat mark.
+function packHalfDrop(pieces,rf,vr){
+  var hm=vr/24,bins=[],extra=0;
+  var ps=pieces.map(function(p){return typeof p==='number'?{len:p,tail:p}:p;}).sort(function(a,b){return b.tail-a.tail;});
+  var needN=0;
+  ps.forEach(function(p){
+    if(p.tail>rf+1e-9){extra+=Math.ceil(p.tail/rf);return;} // spliced across rolls
+    needN++;
+    for(var i=0;i<bins.length;i++){
+      var b=bins[i],st=Math.ceil(b.pos/hm-1e-9)*hm;
+      if(st+p.tail<=rf+1e-9){b.pos=st+p.tail;b.ph.push(Math.round(st/hm)%2);return;}
+    }
+    bins.push({pos:p.tail,ph:[0]});
+  });
+  // A/B balance: first strip type on each roll is free (flip). Need ~half of each type.
+  var needA=Math.ceil(needN/2),needB=Math.floor(needN/2);
+  function ok(){
+    var reach={0:true};
+    bins.forEach(function(b){
+      var a=0,c=0;b.ph.forEach(function(x){if(x===0)a++;else c++;});
+      var nx={};
+      Object.keys(reach).forEach(function(k){k=+k;nx[k+a]=true;nx[k+c]=true;});
+      reach=nx;
+    });
+    var tot=0;bins.forEach(function(b){tot+=b.ph.length;});
+    return Object.keys(reach).some(function(k){k=+k;return k>=needA&&tot-k>=needB||k>=needB&&tot-k>=needA;});
+  }
+  var guard=0;
+  while(bins.length&&!ok()&&guard++<50)bins.push({pos:rf,ph:[0,1]});
+  return bins.length+extra;
+}
+function wallPieces(wFt,stripHFt,openings,pw,vr,evenOnly){
   var pwF=pw/12,full=Math.ceil(wFt/pwF),parts=[];
   (openings||[]).forEach(function(op){
     var ow=parseFloat(op.width)||0,ab=parseFloat(op.above)||0,be=parseFloat(op.below)||0;
     var sf=Math.floor((ow-2-pw)/pw);
+    if(evenOnly)sf-=sf%2; // half drop: only remove A+B pairs
     if(sf<1)return;
     full-=sf;
-    for(var i=0;i<sf;i++){if(ab>0)parts.push(sL(ab/12,vr));if(be>0)parts.push(sL(be/12,vr));}
+    for(var i=0;i<sf;i++){if(ab>0)parts.push(sLp(ab/12,vr));if(be>0)parts.push(sLp(be/12,vr));}
   });
   full=Math.max(0,full);
-  var L=sL(stripHFt,vr),pieces=[];
+  var L=sLp(stripHFt,vr),pieces=[];
   for(var j=0;j<full;j++)pieces.push(L);
   return pieces.concat(parts);
 }
@@ -304,7 +340,7 @@ function vaultSegPieces(seg,pwF,vr){
     if(cx<=peakPosIn){ht=peakPosIn>0?hH+(hP-hH)*(cx/peakPosIn):hH;}
     else{ht=hP+(hL-hP)*((cx-peakPosIn)/(wIn-peakPosIn));}
     ht=ht/12;
-    out.push(vr>0?sL(ht,vr):ht+0.5);
+    out.push(vr>0?sLp(ht,vr):ht+0.5);
   }
   return out;
 }
@@ -465,12 +501,12 @@ function calcP(room){
       }
       if(!hFt)return;
       var stripHFt=ph>0?ph/12:hFt;
-      pieces=pieces.concat(wallPieces(wFt,stripHFt,seg.openings,pw,vr));
+      pieces=pieces.concat(wallPieces(wFt,stripHFt,seg.openings,pw,vr,p0.halfDrop&&vr>0));
     });
   } else {
     var seg1=room.segments[0]||{};
     var w1=parseFloat(seg1.width)||0,h1=parseFloat(seg1.height)||0;
-    pieces=wallPieces(w1,ph>0?ph/12:h1,room.openings,pw,vr);
+    pieces=wallPieces(w1,ph>0?ph/12:h1,room.openings,pw,vr,p0.halfDrop&&vr>0);
   }
   // Add extra strips for window return wraps
   var allOpsWrap=[];
@@ -493,7 +529,8 @@ function calcP(room){
     strips+=wrapSides;
     for(var wi=0;wi<wrapSides;wi++)pieces.push(wrapLen);
   });
-  if(!(isB&&room.segments&&room.segments.length>0))rolls=packRolls(pieces,rf);
+  if(!(isB&&room.segments&&room.segments.length>0))rolls=(p0.halfDrop&&vr>0)?packHalfDrop(pieces,rf,vr):packRolls(pieces,rf);
+  if(p0.halfDrop&&vr>0&&!(isB&&room.segments&&room.segments.length>0)){var hdS=0;pieces.forEach(function(p){if((typeof p==='number'?p:p.tail)<=rf)hdS++;});hdN=(hdN?hdN+' ':'')+'Half drop: openings only deduct in A+B pairs. '+(hdS%2?'Odd strip count ('+hdS+'): two same-type strips meet at one seam, plan it for a corner.':'');}
   return{totalStrips:strips,totalLF:lf,rolls:rolls,rf:rf,halfDropNote:hdN};
 }
 
