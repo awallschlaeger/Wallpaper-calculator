@@ -700,7 +700,7 @@ function calcL(room){
   else if(room.spaceType==='powder_bath'&&wd===0)baseMin=POWDER_MIN;
   else if(room.spaceType==='accent_wall')baseMin=awCount===1?ACCENT_MIN:ACCENT_MIN_EACH*awCount;
   else baseMin=INSTALL_MIN;
-  var wallMin=Math.round((baseMin+heUpcharge)*diff*bm*tm*(1-(wd||0))*(1-(cd||0)));
+  var wallMin=Math.round((baseMin+heUpcharge)*diff*bm*tm);
   var otm=room.outOfTown?1.1:1;
   var wallInstall=Math.max(Math.round(wallMin*otm),Math.round((lb+pr)*otm));
   var dw=0;
