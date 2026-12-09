@@ -157,11 +157,21 @@ function gFindFile(cb){
 function gSave(silent){
   if(!GDrive.token){gSignIn();return;}
   if(!silent){GDrive.status='saving';render();}
-  var data=JSON.stringify({jobs:S.jobs,exportedAt:new Date().toISOString()},null,2);
   gFindFile(function(fileId){
     if(fileId){
-      gUpload(fileId,data,silent);
+      fetch('https://www.googleapis.com/drive/v3/files/'+fileId+'?alt=media',{headers:{Authorization:'Bearer '+GDrive.token}})
+      .then(function(r){return r.json();}).catch(function(){return {};})
+      .then(function(d){
+        var took=0;
+        ((d&&d.jobs)||[]).forEach(function(j){
+          var i=S.jobs.findIndex(function(x){return x.id===j.id;});
+          if(i>=0&&_newer(j,S.jobs[i])){S.jobs[i]=j;took++;}
+        });
+        if(took){_resnap();save();try{render();}catch(e){}}
+        gUpload(fileId,JSON.stringify({jobs:S.jobs,exportedAt:new Date().toISOString()},null,2),silent);
+      });
     } else {
+      var data=JSON.stringify({jobs:S.jobs,exportedAt:new Date().toISOString()},null,2);
       var meta=JSON.stringify({name:GAPI_FILE_NAME,parents:['appDataFolder']});
       fetch('https://www.googleapis.com/drive/v3/files',{
         method:'POST',headers:{Authorization:'Bearer '+GDrive.token,'Content-Type':'application/json'},body:meta
@@ -200,12 +210,15 @@ function gLoad2(){
       headers:{Authorization:'Bearer '+GDrive.token}
     }).then(function(r){return r.json();}).then(function(d){
       if(!d.jobs||!Array.isArray(d.jobs)){showToast('Could not read Drive file');return;}
-      var ids=new Set(S.jobs.map(function(j){return j.id;}));
+      var took=0,kept=[];
       d.jobs.forEach(function(j){
-        if(ids.has(j.id)){S.jobs[S.jobs.findIndex(function(x){return x.id===j.id;})]=j;}
-        else{S.jobs.unshift(j);}
+        var i=S.jobs.findIndex(function(x){return x.id===j.id;});
+        if(i<0){S.jobs.unshift(j);took++;}
+        else if(_newer(j,S.jobs[i])){S.jobs[i]=j;took++;}
+        else if(_jobSig(j)!==_jobSig(S.jobs[i])){kept.push(S.jobs[i].name);}
       });
-      sortJobs();save();GDrive.status='signed-in';showToast('✓ Loaded '+d.jobs.length+' job(s) from Drive');render();
+      sortJobs();_resnap();save();GDrive.status='signed-in';
+      showToast('✓ Loaded '+took+' job(s) from Drive'+(kept.length?' · kept your newer copy of '+kept.length+': '+kept.slice(0,3).join(', ')+(kept.length>3?'…':''):''));render();
     }).catch(function(){GDrive.status='signed-in';showToast('Load failed — try again');render();});
   });
 }
@@ -217,7 +230,32 @@ gLoadGAPI();
 function sortJobs(){S.jobs.sort(function(a,b){return new Date(b.createdAt)-new Date(a.createdAt)||(b.id>a.id?1:-1);});}
 
 function load(){try{var r=localStorage.getItem(SK);if(r){var p=JSON.parse(r);S.jobs=p.jobs||[];S.jobs.forEach(function(j){j.rooms.forEach(function(r){migRoom(r);});});sortJobs();}}catch(e){}}
-function save(){try{localStorage.setItem(SK,JSON.stringify({jobs:S.jobs}));}catch(e){}}
+// --- Multi-tab / multi-device safety (Dec 2026) ---
+// Each job carries updatedAt (ms). A tab only stamps jobs it actually changed,
+// never overwrites a newer copy written by another tab, and reloads when another tab saves.
+var _snap={};
+function _jobSig(j){var c=Object.assign({},j);delete c.updatedAt;return JSON.stringify(c);}
+function _resnap(){_snap={};S.jobs.forEach(function(j){_snap[j.id]=_jobSig(j);});}
+function _stamp(){var now=Date.now();S.jobs.forEach(function(j){var sig=_jobSig(j);if(_snap[j.id]===undefined||_snap[j.id]!==sig){j.updatedAt=now;}_snap[j.id]=_jobSig(j);});}
+function _newer(a,b){return (a&&a.updatedAt||0)>(b&&b.updatedAt||0);}
+function save(){
+  _stamp();
+  try{
+    var r=localStorage.getItem(SK);
+    if(r){var stored=(JSON.parse(r).jobs)||[];
+      stored.forEach(function(sj){var i=S.jobs.findIndex(function(x){return x.id===sj.id;});
+        if(i>=0&&_newer(sj,S.jobs[i])){S.jobs[i]=sj;}});
+      _resnap();}
+    localStorage.setItem(SK,JSON.stringify({jobs:S.jobs}));
+  }catch(e){}
+}
+window.addEventListener('storage',function(e){
+  if(e.key!==SK)return;
+  var aj=S.activeJobId;
+  load();_resnap();
+  if(aj&&!S.jobs.some(function(j){return j.id===aj;})){S.activeJobId=null;S.activeRoomId=null;S.view='list';}
+  try{render();}catch(err){}
+});
 
 // Auto-save to Drive every 2 minutes when signed in
 var gAutoSaveTimer=null;
@@ -1767,7 +1805,7 @@ function bind(){
   document.querySelectorAll('.prchk').forEach(function(i){i.addEventListener('change',function(){var r=aRoom();if(!r)return;var paper=r.papers.find(function(p){return p.id===i.dataset.paperid;});if(paper){var key=i.dataset.key||'halfDrop';paper[key]=i.checked;save();render();}});});
 }
 
-load();render();
+load();_resnap();render();
 
 </script>
 </body>
